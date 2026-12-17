@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.6] - 2026-12-17
+  ### Add
+    ### Synchronize: the spots
+    The spots of each site, with their horizon (Dwarfium Lite 3.2.11, spots.json), are now compared and copied both
+    ways: a spot missing on one side is copied, ticked with its site when the other side doesn't have that site either.
+    The same spot with a different horizon on each side is only shown, never overwritten. spots.json is in the backup.
+    The photos of the horizon captures (horizon_captures/) are not copied.
+
 ## [0.1.5] - 2026-11-06
   ### Add
     Add self-update support for the hub

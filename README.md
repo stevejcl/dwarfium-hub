@@ -64,6 +64,7 @@ The **Synchronize** tab merges two Dwarfium Lite installations both ways: the hu
 - **Dwarfs** — a Dwarf one side lacks is copied there (its `config_*.py` / `.ini`, its programs). The same Dwarf is recognized by its ID, even under another config name (`config_d3` here, `config_dwarf3` there); its name and IP are left as they are on each side.
 - **Programs** — found by their uuid. One missing on a side is copied; at two stages, the most advanced wins (Done / Error over Current over ToDo), the latest written at the same stage. A program to run copied to the other side is flagged: run it from one installation only.
 - **Results, sites, preferences** — what one side lacks is copied; a site or preference different on each side is only shown.
+- **Spots** — the places of a site with their horizon (Dwarfium Lite 3.2.11 or later): a missing one is copied, with its site if the other side lacks it; the same spot with two different horizons is only shown.
 
 **At startup** the hub compares its Dwarfium Lite with each added folder in the background: a notice when one differs, and a line per folder in the tab (the same, *n* changes with a **Compare** button, or not reachable — a share that doesn't answer is given up after 20 s).
 

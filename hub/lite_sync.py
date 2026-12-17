@@ -9,8 +9,9 @@ What an installation holds (all relative to its folder):
 - per Dwarf, Devices_Sessions/<name>/Astro_Sessions/{ToDo, Current,
   Done, Error, Results} (Astro_Sessions/ at the root for config.py, the
   "Default" profile) - one JSON file per program,
-- sites.json (observing sites, by name) and device_prefs.json (per Dwarf
-  UID: hidden, position).
+- sites.json (observing sites, by name), spots.json (the places of each
+  site, with their horizon: Dwarfium Lite 3.2.11) and device_prefs.json
+  (per Dwarf UID: hidden, position).
 
 The same Dwarf is found on both sides by its identifier (the 6 hex digits
 ending its Bluetooth name, DWARF_UID), never by its config file name: it
@@ -44,7 +45,7 @@ BACKUP_DIR = "sync_backups"
 
 A2B, B2A = "a2b", "b2a"
 # Action kinds
-DEVICE, PROGRAM, RESULT, SITE, PREF = "device", "program", "result", "site", "pref"
+DEVICE, PROGRAM, RESULT, SITE, SPOT, PREF = "device", "program", "result", "site", "spot", "pref"
 # Rows only shown (nothing done): the same item, different on each side
 CONFLICT = "conflict"
 
@@ -81,6 +82,7 @@ class Snapshot:
     folder: Path
     devices: dict[str, Device]
     sites: dict[str, dict]
+    spots: dict[tuple[str, str], dict]      # by (site, name)
     prefs: dict[str, dict]
 
 
@@ -97,11 +99,12 @@ class Action:
     copies: list[tuple[Path, Path]] = field(default_factory=list)
     removes: list[Path] = field(default_factory=list)
     device_entry: dict | None = None     # a devices.json entry to add (DEVICE)
-    json_merge: tuple[str, str, dict] | None = None   # (file, key, value) (SITE / PREF)
+    json_merge: tuple[str, str, dict] | None = None   # (file, key, value) (SITE / SPOT / PREF)
     detail_args: dict = field(default_factory=dict)   # the detail text's values
-    # A DEVICE action: its Dwarf's key. A PREF action of a Dwarf the other
-    # side lacks: the key of the DEVICE action it follows (ticked with it)
-    dwarf_key: str = ""
+    # A DEVICE action: its Dwarf's key; a SITE action: "site:<name>". A PREF
+    # action of a Dwarf (a SPOT action of a site) the other side lacks: the
+    # key of the action it follows (ticked with it)
+    lead_key: str = ""
     follows: str = ""
 
 
@@ -160,6 +163,15 @@ def device_key(dwarf: LiteDwarf) -> str:
     return ble if ble else "name:" + re.sub(r"[\s_-]+", " ", dwarf.name).strip().casefold()
 
 
+def _read_spots(folder: Path) -> dict[tuple[str, str], dict]:
+    """The usable spots of spots.json (none before Dwarfium Lite 3.2.11):
+    Dwarfium Lite itself ignores a horizon without its 360 values."""
+    raw = _read_json(folder / "spots.json", [])
+    return {(str(s["site"]), str(s["name"])): s for s in (raw if isinstance(raw, list) else [])
+            if isinstance(s, dict) and s.get("site") and s.get("name")
+            and isinstance(s.get("horizon"), list) and len(s["horizon"]) == 360}
+
+
 def read(folder: Path) -> Snapshot:
     folder = Path(folder)
     if not (folder / "devices.json").is_file():
@@ -174,7 +186,7 @@ def read(folder: Path) -> Snapshot:
         devices.setdefault(dev.key, dev)
     sites = {str(s.get("name")): s for s in _read_json(folder / "sites.json", []) if isinstance(s, dict) and s.get("name")}
     prefs = _read_json(folder / "device_prefs.json", {})
-    return Snapshot(folder, devices, sites, prefs if isinstance(prefs, dict) else {})
+    return Snapshot(folder, devices, sites, _read_spots(folder), prefs if isinstance(prefs, dict) else {})
 
 
 # ── comparing ────────────────────────────────────────────────────────────
@@ -222,7 +234,7 @@ def _device_actions(src: Snapshot, dst: Snapshot, direction: str, taken: set[str
             copies=copies,
             device_entry={"name": dev.dwarf.name, "config_py": new_py,
                           "config_ini": new_ini if dev.dwarf.config_ini else ""},
-            dwarf_key=key,
+            lead_key=key,
         ))
     return actions
 
@@ -295,6 +307,27 @@ def _dict_actions(kind: str, file: str, a: dict, b: dict, label) -> list[Action]
     return actions
 
 
+def _spot_actions(a: Snapshot, b: Snapshot) -> list[Action]:
+    """spots.json, by site and name: what one side lacks is copied, ticked
+    with its site when the other side doesn't have that one either. The
+    same spot with two horizons is only shown: nothing tells the good one."""
+    actions = []
+    for site, name in sorted(set(a.spots) | set(b.spots)):
+        va, vb = a.spots.get((site, name)), b.spots.get((site, name))
+        label = f"{site} / {name}"
+        if va is not None and vb is not None:
+            if va["horizon"] != vb["horizon"]:
+                actions.append(Action(CONFLICT, "", "", label, "sy_d_spot_differs", selected=False))
+            continue
+        src, dst, value, direction = (a, b, va, A2B) if va is not None else (b, a, vb, B2A)
+        if site not in src.sites and site not in dst.sites:
+            continue            # its site removed from both: never shown by Dwarfium Lite
+        actions.append(Action(SPOT, direction, "", label, "sy_d_missing",
+                              json_merge=("spots.json", name, value),
+                              follows="" if site in dst.sites else f"site:{site}"))
+    return actions
+
+
 def _pref_detail(value: dict) -> tuple[str, dict]:
     """What a Dwarf's dashboard preferences say (Dwarfium Lite's
     device_prefs.py: hidden, position from 0)."""
@@ -346,18 +379,23 @@ def compare(a: Snapshot, b: Snapshot) -> list[Action]:
     for key in sorted(set(a.devices) & set(b.devices)):
         actions += _program_actions(a.devices[key], b.devices[key])
         actions += _result_actions(a.devices[key], b.devices[key])
-    actions += _dict_actions(SITE, "sites.json", a.sites, b.sites, lambda k: k)
+    site_actions = _dict_actions(SITE, "sites.json", a.sites, b.sites, lambda k: k)
+    for act in site_actions:
+        if act.kind == SITE:
+            act.lead_key = f"site:{act.label}"
+    actions += site_actions
+    actions += _spot_actions(a, b)
     actions += _pref_actions(a, b)
     return actions
 
 
 # ── writing ──────────────────────────────────────────────────────────────
-_BACKED_UP = ("devices.json", "sites.json", "device_prefs.json")
+_BACKED_UP = ("devices.json", "sites.json", "spots.json", "device_prefs.json")
 
 
 def backup(folder: Path) -> Path:
     """A zip of the files a sync may change: devices.json, sites.json,
-    device_prefs.json, the config_*.py / .ini and every Astro_Sessions
+    spots.json, device_prefs.json, the config_*.py / .ini and every Astro_Sessions
     folder. In <folder>/sync_backups/."""
     folder = Path(folder)
     dest = folder / BACKUP_DIR / time.strftime("lite-sync-%Y%m%d-%H%M%S.zip")
@@ -383,9 +421,9 @@ def _atomic_copy(src: Path, dst: Path) -> None:
     os.replace(tmp, dst)
 
 
-def _write_json(path: Path, data) -> None:
+def _write_json(path: Path, data, indent: int | None = 2) -> None:
     tmp = path.with_name(path.name + ".hub_tmp")
-    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    tmp.write_text(json.dumps(data, indent=indent, ensure_ascii=False), encoding="utf-8")
     os.replace(tmp, path)
 
 
@@ -415,6 +453,12 @@ def apply(a: Path, b: Path, actions: list[Action]) -> dict:
                 if not any(isinstance(s, dict) and s.get("name") == key for s in sites):
                     sites.append(value)
                     _write_json(target / file, sites)
+            elif file == "spots.json":
+                # Replaces an unusable entry of the same name, if any
+                spots = [s for s in _read_json(target / file, []) if not (
+                    isinstance(s, dict) and (s.get("site"), s.get("name")) == (value["site"], value["name"]))]
+                spots.append(value)
+                _write_json(target / file, spots, indent=None)      # 360 values a spot: as Dwarfium Lite writes it
             else:
                 prefs = _read_json(target / file, {})
                 prefs.setdefault(key, value)

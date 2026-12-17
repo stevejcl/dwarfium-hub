@@ -232,9 +232,13 @@ class SyncView:
 
     def _toggle(self, act: S.Action, value: bool) -> None:
         act.selected = value
-        # A Dwarf copied or not: its dashboard preferences with it
-        followers = [x for x in self._changes() if act.dwarf_key and x.follows == act.dwarf_key
+        # A Dwarf copied or not: its dashboard preferences with it; a site: its spots
+        followers = [x for x in self._changes() if act.lead_key and x.follows == act.lead_key
                      and x.direction == act.direction and x.selected != value]
+        # A spot ticked again: useless without its site, ticked too
+        if value and act.kind == S.SPOT and act.follows:
+            followers += [x for x in self._changes() if x.lead_key == act.follows
+                          and x.direction == act.direction and not x.selected]
         for x in followers:
             x.selected = value
         if followers:
